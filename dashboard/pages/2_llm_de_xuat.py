@@ -32,6 +32,8 @@ from dashboard.journey import (
     record_proposals,
     select_query,
 )
+from dashboard.lab_jobs import lab_port_open
+from dashboard.lab_session import lab_session
 
 NEXT_PAGE = "pages/3_chay_thu_de_xuat.py"
 
@@ -39,11 +41,18 @@ st.title("2. LLM phân tích và đề xuất")
 
 try:
     if "proposal_store" not in st.session_state:
-        st.session_state["proposal_store"] = initialize_backend()
+        if lab_port_open(3309):
+            with lab_session():
+                st.session_state["proposal_store"] = initialize_backend()
+        else:
+            st.session_state["proposal_store"] = initialize_backend()
     store = st.session_state["proposal_store"]
     proposals = store.recent_proposals()
 except Exception:  # noqa: BLE001 - không cho thao tác khi store/recovery lỗi
-    st.error("Không đọc được đề xuất hoặc khôi phục index thử. Kiểm tra backend.")
+    st.error(
+        "Không đọc được đề xuất hoặc khôi phục index thử. "
+        "Nếu có trial pending, hãy đảm bảo lab 3309 (`mcp_validation_lab_db`) đang chạy rồi F5."
+    )
     st.stop()
 
 notice = st.session_state.pop("proposal_notice", None)

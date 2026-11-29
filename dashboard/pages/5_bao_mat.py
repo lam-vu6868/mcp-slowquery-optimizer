@@ -204,7 +204,11 @@ with st.expander("Xem báo cáo bảo mật đã ghi trước (security/injectio
         st.info("Chưa có file security/injection_report.md.")
 
 st.divider()
-st.subheader("2. Audit log Tool 6 & Token bị từ chối")
+st.subheader("2. Nhật ký kiểm toán (Audit log) Tool 6 & Token bị từ chối")
+st.caption(
+    "Ghi lại mọi lần gọi Tool 6 (áp dụng index thật): ai duyệt, mã đề xuất nào, "
+    "thành công hay bị từ chối do token giả/hết hạn — là lớp giám sát bảo mật cuối cùng."
+)
 audit_path = _resolve_audit_db_path()
 try:
     entries = _load_audit_entries(audit_path)
@@ -213,13 +217,26 @@ except sqlite3.Error:
     entries = []
 
 if not entries:
-    st.info(f"Chưa có bản ghi audit Tool 6 tại `{audit_path.name}`.")
+    st.info(f"Chưa có bản ghi nhật ký Tool 6 tại `{audit_path.name}`.")
 else:
     rejected = sum(1 for e in entries if e.get("result") == "rejected")
     token_invalid = sum(1 for e in entries if e.get("reason") == "TOKEN_INVALID")
     applied = sum(1 for e in entries if e.get("result") == "applied")
     a1, a2, a3 = st.columns(3)
     a1.metric("Tổng sự kiện (gần nhất)", len(entries))
-    a2.metric("Đã áp dụng (applied)", applied)
-    a3.metric("Bị từ chối / TOKEN_INVALID", f"{rejected} / {token_invalid}")
-    st.dataframe(entries, hide_index=True, width="stretch")
+    a2.metric("Đã áp dụng thành công", applied)
+    a3.metric("Bị từ chối / Token không hợp lệ", f"{rejected} / {token_invalid}")
+    result_vi = {
+        "attempted": "🔄 Đang thử áp dụng (attempted)",
+        "applied": "✅ Đã áp dụng (applied)",
+        "rejected": "❌ Bị từ chối (rejected)",
+    }
+    vi_entries = [{
+        "Mã log": e.get("audit_id"),
+        "Mã đề xuất": e.get("proposal_id"),
+        "Người duyệt": e.get("approver"),
+        "Trạng thái": result_vi.get(str(e.get("result")), str(e.get("result"))),
+        "Lý do": e.get("reason") or "—",
+        "Thời gian (UTC)": e.get("created_at"),
+    } for e in entries]
+    st.dataframe(vi_entries, hide_index=True, width="stretch")
