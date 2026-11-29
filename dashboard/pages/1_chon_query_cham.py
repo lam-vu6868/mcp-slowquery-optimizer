@@ -99,13 +99,29 @@ with tab_log:
                "slow_log lưu bền vững trong bảng mysql.slow_log.")
     if st.button("Tải slow query"):
         try:
-            st.session_state["slow_query_rows"] = asyncio.run(load_slow_queries(source))
+            loaded = asyncio.run(load_slow_queries(source))
+            st.session_state["slow_query_rows"] = loaded
             st.session_state["slow_query_source"] = source
+            st.session_state["slow_query_trace"] = {
+                "tool": "get_slow_queries (Tool 1)",
+                "source": source,
+                "row_count": len(loaded),
+                "untrusted_marked": sum(1 for r in loaded if r.get("untrusted") is True),
+            }
         except Exception:  # noqa: BLE001 - không hiển thị SQL hoặc lỗi DB nội bộ
             st.error("Không đọc được slow query. Kiểm tra kết nối và quyền của nguồn đã chọn.")
 
     rows = (st.session_state.get("slow_query_rows", [])
             if st.session_state.get("slow_query_source") == source else [])
+    t1_trace = st.session_state.get("slow_query_trace")
+    if t1_trace and t1_trace.get("source") == source:
+        with st.expander("📜 Nhật ký gọi Tool 1 (get_slow_queries)", expanded=False):
+            st.write(
+                f"**Nguồn đọc:** `{t1_trace['source']}` (bằng `readonly_user`) · "
+                f"**Trả về:** {t1_trace['row_count']} câu chậm · "
+                f"**Đã cắt comment (`strip_sql_comments`) & gắn `untrusted: true`:** "
+                f"{t1_trace['untrusted_marked']}/{t1_trace['row_count']} câu."
+            )
     if not rows:
         st.info("Chưa có slow query đạt ngưỡng hoặc chưa tải dữ liệu.")
     else:

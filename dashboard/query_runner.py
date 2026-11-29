@@ -17,7 +17,7 @@ from mcp_server.utils.db import get_conn
 from security.ast_whitelist import check as ast_check
 
 MAX_PREVIEW_ROWS = 20
-TIMEOUT_MS = 30000
+TIMEOUT_MS = 60000
 SLOW_THRESHOLD_MS = 500.0
 
 

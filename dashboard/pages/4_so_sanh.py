@@ -130,7 +130,8 @@ with tab_live:
             st.bar_chart({"Phương pháp": list(chart),
                           "P95 trước (ms)": [v["P95 trước (ms)"] for v in chart.values()],
                           "P95 sau (ms)": [v["P95 sau (ms)"] for v in chart.values()]},
-                         x="Phương pháp", y=["P95 trước (ms)", "P95 sau (ms)"])
+                         x="Phương pháp", y=["P95 trước (ms)", "P95 sau (ms)"],
+                         stack=False)
 
 with tab_detect:
     st.write("Cùng một DB, **pt-query-digest** đọc slow log (xuất từ `mysql.slow_log`) còn "

@@ -14,7 +14,7 @@ llm:
 
 db:
   slow_query_threshold_s: 0.5
-  max_execution_time_ms: 30000
+  max_execution_time_ms: 60000
 
 validation:
   warmup_runs: 3
