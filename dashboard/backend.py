@@ -83,13 +83,23 @@ async def load_slow_queries(source: str, *, limit: int = 10) -> list[dict]:
 
 
 async def generate_proposals_from_dashboard(
-    store: ProposalStore, query_id: str, sql: str,
+    store: ProposalStore, query_id: str, sql: str, *,
+    trace: list[dict] | None = None,
 ) -> list[str]:
     """Kiểm SQL, gọi LLM với Tool 1–5 rồi lưu đề xuất đã qua parser."""
     if not isinstance(query_id, str) or not 1 <= len(query_id.strip()) <= 128:
         raise ValueError("query_id không hợp lệ")
-    if not isinstance(sql, str) or not ast_check(sql)[0]:
+    ast_ok, ast_reason = (
+        ast_check(sql) if isinstance(sql, str) else (False, "SQL không phải chuỗi")
+    )
+    if not ast_ok:
         raise ValueError("SQL không qua AST whitelist")
+    if trace is not None:
+        trace.append({
+            "step": "ast_whitelist",
+            "passed": True,
+            "reason": ast_reason or "SELECT hợp lệ, không chứa lệnh/hàm nguy hiểm",
+        })
     build_analysis_prompt(query_id, sql)  # kiểm giới hạn SQL trước khi gọi API
 
     provider = (os.getenv("LLM_PROVIDER") or "groq").strip().lower()
@@ -105,8 +115,10 @@ async def generate_proposals_from_dashboard(
             ClientSession(read_stream, write_stream) as session,
         ):
             await session.initialize()
+            extra = {"trace": trace} if trace is not None else {}
             result = await analyze_query(
                 query_id, sql, llm_client=llm_client, mcp_client=session,
+                **extra,
             )
     finally:
         await llm_client.close()
@@ -114,7 +126,32 @@ async def generate_proposals_from_dashboard(
     if (result.get("query_id") != query_id
             or not isinstance(result.get("proposals"), list)):
         raise ValueError("LLM không trả đề xuất hợp lệ")
-    return store.add_many(query_id, sql, result["proposals"])
+    proposal_ids = store.add_many(query_id, sql, result["proposals"])
+    if trace is not None:
+        summary_items = []
+        for pid, prop in zip(proposal_ids, result["proposals"], strict=False):
+            if prop.get("type") == "index":
+                cols = [c.get("name", "?") for c in prop.get("columns", [])]
+                summary_items.append({
+                    "proposal_id": pid,
+                    "type": "index",
+                    "target": f"{prop.get('table')}({', '.join(cols)})",
+                    "index_name": prop.get("index_name"),
+                    "rationale": prop.get("rationale", ""),
+                })
+            else:
+                summary_items.append({
+                    "proposal_id": pid,
+                    "type": "rewrite",
+                    "rewritten_sql": (prop.get("rewritten_sql") or "")[:400],
+                    "rationale": prop.get("rationale", ""),
+                })
+        trace.append({
+            "step": "saved_proposals",
+            "count": len(proposal_ids),
+            "proposals": summary_items,
+        })
+    return proposal_ids
 
 
 async def validate_proposal(
@@ -148,6 +185,11 @@ async def validate_from_dashboard(
 def reject_from_dashboard(store: ProposalStore, proposal_id: str) -> str:
     """Dọn trial đã pass qua guard DB/marker/snapshot của Validation."""
     return reject_saved_index(store, proposal_id)
+
+
+def delete_proposal_from_dashboard(store: ProposalStore, proposal_id: str) -> None:
+    """Xóa đề xuất cũ/dư không còn index thử trên DB khỏi danh sách SQLite."""
+    store.delete_safe(proposal_id)
 
 
 def approval_precheck(store: ProposalStore, proposal_id: str, *,

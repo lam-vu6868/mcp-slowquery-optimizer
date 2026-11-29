@@ -29,7 +29,7 @@ def select_query(state, query_id: str, sql: str, source: str) -> dict:
     state[JOURNEY_KEY] = {
         "query_id": query_id, "sql": sql, "source": source,
         "original_run": None, "explain": None,
-        "proposal_ids": [], "jobs": {},
+        "proposal_ids": [], "jobs": {}, "llm_trace": [],
     }
     # Khóa cũ của form LLM (trang 2 đọc và xóa sau khi điền sẵn).
     state["analysis_query_id"] = query_id
@@ -57,6 +57,11 @@ def record_proposals(state, proposal_ids: list[str]) -> None:
     journey = _require(state)
     journey["proposal_ids"] = list(proposal_ids)
     journey["jobs"] = {}  # đề xuất mới thì các phép đo cũ không còn đúng
+
+
+def record_llm_trace(state, trace: list[dict]) -> None:
+    """Lưu nhật ký chi tiết các bước xử lý LLM/MCP của query đang làm việc."""
+    _require(state)["llm_trace"] = list(trace)
 
 
 def record_job(state, source: str, job_id: str) -> None:

@@ -29,12 +29,15 @@ if _ROOT not in sys.path:
 
 from dashboard.backend import (
     apply_from_dashboard,
+    delete_proposal_from_dashboard,
     initialize_backend,
     reject_from_dashboard,
     validate_from_dashboard,
 )
+from dashboard.journey import get_journey
 from dashboard.lab_jobs import lab_port_open
 from dashboard.lab_session import lab_session
+from mcp_server.store.proposals import DELETABLE_TRIAL_STATES
 
 DEFAULT_CSV_DIR = r"D:\labt2\data"
 
@@ -57,10 +60,33 @@ if not proposals:
     st.info("Chưa có đề xuất trong store cục bộ. Hãy tạo đề xuất ở bước 2 (LLM đề xuất).")
     st.stop()
 
-by_id = {item["proposal_id"]: item for item in proposals}
+def _format_proposal_label(item: dict) -> str:
+    prop = item["proposal"]
+    state = item["trial_state"]
+    short_id = item["proposal_id"][:10]
+    if prop.get("type") == "index":
+        return f"{item['query_id']} · [{state}] index {prop['table']}.{prop['index_name']} ({short_id})"
+    return f"{item['query_id']} · [{state}] rewrite SQL ({short_id})"
+
+
+journey = get_journey(st.session_state)
+session_ids = set(journey.get("proposal_ids", [])) if journey else set()
+filtered_proposals = proposals
+if session_ids:
+    only_current = st.checkbox(
+        f"Chỉ hiện đề xuất vừa tạo của phiên hiện tại ({journey['query_id']})",
+        value=True,
+        key="filter_current_journey_proposals",
+    )
+    if only_current:
+        scoped = [item for item in proposals if item["proposal_id"] in session_ids]
+        if scoped:
+            filtered_proposals = scoped
+
+by_id = {item["proposal_id"]: item for item in filtered_proposals}
 proposal_id = st.selectbox(
-    "Chọn đề xuất", list(by_id),
-    format_func=lambda value: f"{by_id[value]['query_id']} · {value}",
+    f"Chọn đề xuất ({len(filtered_proposals)} mục)", list(by_id),
+    format_func=lambda value: _format_proposal_label(by_id[value]),
 )
 saved = by_id[proposal_id]
 proposal = saved["proposal"]
@@ -98,8 +124,29 @@ if report:
         st.text("Kết quả tương đương: " + ("có" if report["result_equivalent"] else "không"))
     st.text("Bằng chứng đầy đủ: " + ("có" if report.get("evidence_complete") is True else "chưa"))
 
+def _render_delete_section(store_obj, item: dict) -> None:
+    """Cho phép xóa đề xuất cũ/dư không còn index thử trên DB khỏi danh sách."""
+    st.divider()
+    state = item["trial_state"]
+    pid = item["proposal_id"]
+    if state in DELETABLE_TRIAL_STATES:
+        if st.button("🗑️ Xóa đề xuất này khỏi danh sách", key=f"delete_{pid}"):
+            try:
+                delete_proposal_from_dashboard(store_obj, pid)
+            except Exception:  # noqa: BLE001
+                st.error("Không xóa được đề xuất. Kiểm tra trạng thái hiện tại.")
+            else:
+                st.session_state["proposal_notice"] = "Đã xóa đề xuất khỏi danh sách."
+                st.rerun()
+    elif state in ("pending", "passed"):
+        st.caption("Đề xuất đang có index thử trên DB — hãy bấm **Reject** để dọn index trước khi xóa.")
+    elif state == "applied":
+        st.caption("Đề xuất đã áp dụng được giữ lại trong lịch sử để đối chiếu với Audit log.")
+
+
 if proposal["type"] != "index":
     st.info("Đề xuất viết lại SQL chỉ để xem; không áp dụng tự động.")
+    _render_delete_section(store, saved)
     st.stop()
 
 if saved["trial_state"] == "new":
@@ -124,6 +171,7 @@ if saved["trial_state"] == "new":
         else:
             st.session_state["proposal_notice"] = f"Validation: {result['status']}"
             st.rerun()
+    _render_delete_section(store, saved)
     st.stop()
 
 expires_at = saved.get("review_expires_at")
@@ -157,3 +205,5 @@ if can_act:
             st.rerun()
 elif saved["trial_state"] == "passed":
     st.info("Report chưa đủ điều kiện thao tác; kiểm tra Validation.")
+
+_render_delete_section(store, saved)

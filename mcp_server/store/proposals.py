@@ -28,6 +28,8 @@ from mcp_server.tools.apply import TrialIndex
 from mcp_server.validation.validator import assess_index_report
 from security.ast_whitelist import check as ast_check
 
+DELETABLE_TRIAL_STATES = frozenset({"new", "cleaned", "failed", "expired", "inconclusive"})
+
 
 class ProposalStore:
     """Lưu metadata ngoài shopdb; caller chọn đường dẫn SQLite không nằm trong Git."""
@@ -235,4 +237,23 @@ class ProposalStore:
             )
             if result.rowcount != 1:
                 raise ValueError("proposal không còn chờ duyệt")
+            conn.commit()
+
+    def delete_safe(self, proposal_id: str) -> None:
+        """Xóa đề xuất khỏi SQLite khi chắc chắn không còn index thử trên DB và chưa áp dụng."""
+        with closing(sqlite3.connect(self.path)) as conn:
+            row = conn.execute(
+                "SELECT trial_state FROM proposals WHERE proposal_id=?",
+                (proposal_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(proposal_id)
+            if row[0] not in DELETABLE_TRIAL_STATES:
+                raise ValueError(
+                    "chỉ được xóa đề xuất không còn index thử trên DB và chưa áp dụng"
+                )
+            conn.execute(
+                "DELETE FROM proposals WHERE proposal_id=? AND trial_state=?",
+                (proposal_id, row[0]),
+            )
             conn.commit()
