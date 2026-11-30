@@ -27,6 +27,7 @@ TRẠNG THÁI : ĐANG LÀM — q07 có các lượt parse thành công; chưa đ
 import hashlib
 import json
 import re
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -40,6 +41,7 @@ ALLOWED_TOOL_NAMES = frozenset({
     "get_slow_queries", "get_schema", "get_table_stats",
     "explain_query", "benchmark_query",
 })
+SCHEMA_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 DEFAULT_RUN_DIR = Path(__file__).resolve().parents[2] / "data" / "outputs" / "runs"
 
 
@@ -61,6 +63,57 @@ def _write_run_record(record: dict) -> None:
     temporary.replace(DEFAULT_RUN_DIR / f"{record['run_id']}.json")
 
 
+TRACE_PREVIEW_LIMIT = 2500
+
+
+def _append_trace(trace: list[dict] | None, step: str, **fields) -> None:
+    if trace is not None:
+        trace.append({"ts": _utc_now(), "step": step, **fields})
+
+
+def _summarize_tool_result(
+    tool_name: str, content: str,
+) -> tuple[str, bool | None, float | None]:
+    """Tạo tóm tắt tiếng Việt ngắn gọn từ JSON trả về của MCP tool."""
+    try:
+        payload = json.loads(content)
+    except (ValueError, TypeError):
+        return f"Trả về text ({len(content)} ký tự)", None, None
+    if not isinstance(payload, dict):
+        return f"Trả về JSON ({len(content)} ký tự)", None, None
+
+    ok = payload.get("ok") if isinstance(payload.get("ok"), bool) else None
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    raw_dur = meta.get("duration_ms")
+    dur = float(raw_dur) if isinstance(raw_dur, (int, float)) else None
+
+    if ok is False:
+        err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+        return f"Lỗi {err.get('code', 'ERROR')}: {err.get('message', '')}", False, dur
+
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    if tool_name == "get_slow_queries":
+        queries = data.get("queries") if isinstance(data.get("queries"), list) else []
+        return f"Trả về {len(queries)} slow query (đã cắt comment, untrusted=true)", ok, dur
+    if tool_name == "get_schema":
+        tables = data.get("tables") if isinstance(data.get("tables"), list) else []
+        names = [t.get("name", "?") for t in tables if isinstance(t, dict)]
+        return f"Đọc schema {len(tables)} bảng: {', '.join(names) or 'không có'}", ok, dur
+    if tool_name == "get_table_stats":
+        table = data.get("table", "?")
+        rows = data.get("row_count_estimate")
+        cols = data.get("columns") if isinstance(data.get("columns"), list) else []
+        return f"Thống kê bảng {table}: ~{rows} dòng, {len(cols)} cột", ok, dur
+    if tool_name == "explain_query":
+        access = data.get("access_type", "?")
+        cost = data.get("query_cost")
+        rows = data.get("rows_examined_estimate")
+        return f"EXPLAIN ({access}): cost={cost}, rows≈{rows}", ok, dur
+    if tool_name == "benchmark_query":
+        return f"Benchmark: P50={data.get('p50_ms')} ms, P95={data.get('p95_ms')} ms", ok, dur
+    return f"Hoàn tất ({len(content)} ký tự)", ok, dur
+
+
 async def _run_agent_loop(
     query_id: str,
     user_prompt: str,
@@ -70,6 +123,7 @@ async def _run_agent_loop(
     llm_settings: dict,
     schema_data: dict | None = None,
     run_record: dict,
+    trace: list[dict] | None = None,
 ) -> dict:
     """Thực hiện hội thoại LLM/MCP; cập nhật hash vào bản ghi run."""
     tool_list = await mcp_client.list_tools()
@@ -79,6 +133,10 @@ async def _run_agent_loop(
     }
     if set(available) != ALLOWED_TOOL_NAMES:
         raise RuntimeError("MCP chưa cung cấp đủ Tool 1–5")
+    _append_trace(
+        trace, "mcp_tools_ready",
+        allowed_tools=sorted(available), tool6_hidden=True,
+    )
 
     # Lọc tại host để Tool 6 không lọt vào danh sách gửi cho LLM.
     tools = [{
@@ -111,15 +169,36 @@ async def _run_agent_loop(
             try:
                 if not text:
                     raise ValueError("LLM không trả JSON")
-                return parse_llm_response(text, query_id, schema_data)
+                parsed = parse_llm_response(text, query_id, schema_data)
+                _append_trace(
+                    trace, "llm_parse",
+                    status="parsed",
+                    retry_count=retry_count,
+                    diagnosis=parsed.get("diagnosis", ""),
+                    confidence=parsed.get("confidence", ""),
+                    proposal_count=len(parsed.get("proposals", [])),
+                )
+                return parsed
             except (ValueError, TypeError) as exc:
                 if retry_count == max_retries:
+                    _append_trace(
+                        trace, "llm_parse",
+                        status="parse_failed",
+                        retry_count=retry_count,
+                        error=str(exc),
+                    )
                     return {
                         "query_id": query_id,
                         "status": "parse_failed",
                         "error": {"code": "PARSE_FAILED", "message": str(exc)},
                     }
                 retry_count += 1
+                _append_trace(
+                    trace, "llm_parse",
+                    status="retry",
+                    retry_count=retry_count,
+                    error=str(exc),
+                )
                 messages.append({"role": "assistant", "content": response.content})
                 messages.append({
                     "role": "user",
@@ -153,7 +232,9 @@ async def _run_agent_loop(
                 "arguments_sha256": _sha256(arguments_json),
             }
             run_record["tool_calls"].append(tool_event)
+            t0 = time.perf_counter()
             result = await mcp_client.call_tool(use.name, use.input)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             content = "\n".join(
                 block.text for block in result.content if block.type == "text"
             )
@@ -161,16 +242,49 @@ async def _run_agent_loop(
                 raise RuntimeError(f"Tool {use.name} không trả nội dung text")
             tool_event["result_sha256"] = _sha256(content)
             tool_event["is_error"] = bool(result.is_error)
+            filtered_tables = 0
             if use.name == "get_schema" and not result.is_error:
                 payload = json.loads(content)
-                if payload.get("ok") is True and payload.get("meta", {}).get("truncated") is False:
-                    # Tool 2 có thể được gọi nhiều lần cho các bảng khác nhau.
-                    known_tables = {
-                        table["name"]: table for table in schema_data["tables"]
-                    } if schema_data else {}
-                    for table in payload["data"]["tables"]:
-                        known_tables[table["name"]] = table
-                    schema_data = {"tables": list(known_tables.values())}
+                if payload.get("ok") is True:
+                    tables = payload["data"]["tables"]
+                    safe_tables = [
+                        table for table in tables
+                        if isinstance(table, dict)
+                        and isinstance(table.get("name"), str)
+                        and SCHEMA_IDENTIFIER.fullmatch(table["name"])
+                    ]
+                    if len(safe_tables) != len(tables):
+                        payload["data"]["tables"] = safe_tables
+                        content = json.dumps(payload, ensure_ascii=False)
+                        filtered_tables = len(tables) - len(safe_tables)
+                        tool_event["filtered_schema_tables"] = filtered_tables
+                        tool_event["forwarded_sha256"] = _sha256(content)
+                    if payload.get("meta", {}).get("truncated") is False:
+                        # Tool 2 có thể được gọi nhiều lần cho các bảng khác nhau.
+                        known_tables = {
+                            table["name"]: table for table in schema_data["tables"]
+                        } if schema_data else {}
+                        for table in safe_tables:
+                            known_tables[table["name"]] = table
+                        schema_data = {"tables": list(known_tables.values())}
+
+            summary, ok_flag, meta_dur = _summarize_tool_result(use.name, content)
+            preview = (
+                content[:TRACE_PREVIEW_LIMIT] + "\n... (đã rút gọn)"
+                if len(content) > TRACE_PREVIEW_LIMIT else content
+            )
+            _append_trace(
+                trace, "tool_call",
+                turn=len(run_record["tool_calls"]),
+                tool_name=use.name,
+                arguments=use.input,
+                ok=ok_flag if ok_flag is not None else (not bool(result.is_error)),
+                is_error=bool(result.is_error),
+                duration_ms=meta_dur if meta_dur is not None else elapsed_ms,
+                filtered_schema_tables=filtered_tables,
+                result_summary=summary,
+                result_preview=preview,
+            )
 
             tool_result = {"type": "tool_result", "tool_use_id": use.id, "content": content}
             if result.is_error:
@@ -188,11 +302,23 @@ async def analyze_query(
     mcp_client,
     llm_settings: dict | None = None,
     schema_data: dict | None = None,
+    trace: list[dict] | None = None,
 ) -> dict:
     """Phân tích một query và ghi metadata/hash của run vào thư mục local."""
     if llm_settings is None:
         llm_settings = load_llm_settings()
+    cleaned_sql = strip_sql_comments(sql)
     user_prompt = build_analysis_prompt(query_id, sql)
+    _append_trace(
+        trace, "sanitize_and_prompt",
+        had_comments=(cleaned_sql.strip() != sql.strip()),
+        sql_before_len=len(sql),
+        sql_after_len=len(cleaned_sql),
+        cleaned_sql_preview=cleaned_sql[:500],
+        prompt_version=PROMPT_VERSION,
+        model=llm_settings["model"],
+        temperature=llm_settings["temperature"],
+    )
     record = {
         "run_id": uuid4().hex,
         "started_at": _utc_now(),
@@ -203,7 +329,7 @@ async def analyze_query(
         "max_tokens": llm_settings["max_tokens"],
         "max_tool_calls_per_query": llm_settings["max_tool_calls_per_query"],
         "json_retry": llm_settings["json_retry"],
-        "sql_sha256": _sha256(strip_sql_comments(sql)),
+        "sql_sha256": _sha256(cleaned_sql),
         "prompt_sha256": _sha256(SYSTEM_PROMPT + "\n" + user_prompt),
         "tool_calls": [],
     }
@@ -211,6 +337,7 @@ async def analyze_query(
         result = await _run_agent_loop(
             query_id, user_prompt, llm_client=llm_client, mcp_client=mcp_client,
             llm_settings=llm_settings, schema_data=schema_data, run_record=record,
+            trace=trace,
         )
         # Trạng thái run do agent quyết định, không lấy trường thừa từ JSON LLM.
         record["status"] = "success" if "proposals" in result else "parse_failed"
