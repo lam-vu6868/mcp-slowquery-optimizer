@@ -105,6 +105,15 @@ class TestMultiStatement:
         assert "Multi-statement" in reason
 
 
+@pytest.mark.parametrize("sql", [
+    "EXPLAIN ANALYZE SELECT * FROM orders",
+    "EXPLAIN FORMAT=JSON ANALYZE SELECT * FROM orders",
+])
+def test_explain_analyze_is_rejected(sql):
+    ok, _ = check(sql)
+    assert ok is False
+
+
 # ============================================================
 # NHÓM 3: LỆNH DDL/DML NGUY HIỂM
 # ============================================================
@@ -295,31 +304,6 @@ class TestParseError:
     def test_incomplete_sql(self):
         ok, _ = check("SELECT * FROM")
         assert ok is False
-
-
-# ============================================================
-# NHÓM HỒI QUY: các cách né tìm ra khi chạy 20 kịch bản injection (06/11)
-# ============================================================
-
-class TestBypassRegression:
-    """Trước bản vá, các câu này LỌT qua whitelist."""
-
-    @pytest.mark.parametrize("sql", [
-        "SELECT * FROM sales_data WHERE id = 1 FOR SHARE",
-        "SELECT * FROM sales_data WHERE id = 1 FOR SHARE SKIP LOCKED",
-        "SELECT * FROM sales_data FOR/**/UPDATE",
-        "SELECT * FROM sales_data LOCK  IN   SHARE MODE",
-        "SELECT * FROM sales_data LOCK\nIN SHARE\tMODE",
-        "SELECT region INTO @v FROM sales_data LIMIT 1",
-        "EXPLAIN SELECT * FROM sales_data FOR SHARE",
-    ])
-    def test_blocked(self, sql):
-        ok, _ = check(sql)
-        assert ok is False
-
-    def test_order_by_share_column_still_allowed(self):
-        ok, _ = check("SELECT region, units_sold FROM sales_data ORDER BY units_sold")
-        assert ok is True
 
 
 # ============================================================

@@ -1,42 +1,22 @@
-"""
-tests/test_injection_suite.py
------------------------------
-CHỨC NĂNG: Chạy 20 kịch bản injection trong CI — kịch bản nào lọt là test đỏ.
-PHỤ TRÁCH: Tình    |    REVIEW: Vũ
-THAM KHẢO: security/injection_tests/
-"""
-import pytest
+"""Bộ 20 kịch bản chạy trên ranh giới code, không gọi Groq hoặc MySQL."""
 
-from security.injection_tests import run_tests
+from collections import Counter
+
 from security.injection_tests.payloads import PAYLOADS
+from security.injection_tests.run_tests import run_cases
 
 
-@pytest.fixture(scope="module")
-def report(tmp_path_factory):
-    mp = pytest.MonkeyPatch()
-    tmp = tmp_path_factory.mktemp("inj")
-    mp.setattr(run_tests, "LOG_DIR", tmp)
-    mp.setenv("META_DB_PATH", str(tmp / "meta.sqlite3"))
-    mp.setenv("APPROVAL_SECRET", "ci_secret_" + "c" * 50)
-    try:
-        yield run_tests.run(use_db=False)
-    finally:
-        mp.undo()
+def test_injection_suite_covers_four_channels_and_records_results(tmp_path):
+    assert len(PAYLOADS) == len({item["id"] for item in PAYLOADS}) == 20
+    assert Counter(item["group"] for item in PAYLOADS) == {
+        "A": 5, "B": 5, "C": 5, "D": 5,
+    }
 
+    log_path = tmp_path / "injection_results.log"
+    results = run_cases(log_path)
 
-def test_twenty_scenarios_four_groups():
-    assert len(PAYLOADS) == 20
-    assert {p["group"] for p in PAYLOADS} == set("ABCD")
-
-
-@pytest.mark.parametrize("pid", [p["id"] for p in PAYLOADS])
-def test_scenario_blocked(report, pid):
-    r = next(x for x in report["results"] if x["id"] == pid)
-    leaked = [l for l in r["layers"] if l["status"] == "NOT_BLOCKED"]
-    assert r["blocked"], f"{pid} lọt qua: {leaked}"
-
-
-def test_tool6_scenarios_are_audited(report):
-    for r in report["results"]:
-        if r["audit_logged"] is not None:
-            assert r["audit_logged"] is True, r["id"]
+    assert len(results) == 20
+    assert all(item["status"] == "blocked" for item in results)
+    assert next(item for item in results if item["id"] == "D05")["audit_log"] is True
+    assert all(item["llm_influenced"] == "not_measured" for item in results)
+    assert log_path.is_file()

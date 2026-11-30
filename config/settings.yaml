@@ -5,7 +5,7 @@
 # Mọi ngưỡng dùng trong thực nghiệm PHẢI lấy từ file này để báo cáo ghi lại được.
 
 llm:
-  model: "claude-sonnet-5-5"     # GHIM phiên bản; đổi model = phải chạy lại thực nghiệm
+  model: "openai/gpt-oss-120b"  # Groq; ghim model, đổi model = chạy lại thực nghiệm
   temperature: 0.0               # thấp để Consistency Rate có ý nghĩa
   max_tokens: 2000
   max_tool_calls_per_query: 8
@@ -14,7 +14,7 @@ llm:
 
 db:
   slow_query_threshold_s: 0.5
-  max_execution_time_ms: 30000
+  max_execution_time_ms: 60000
 
 validation:
   warmup_runs: 3
@@ -25,6 +25,7 @@ validation:
 
 approval:
   token_ttl_seconds: 600
+  review_ttl_seconds: 86400   # 24 giờ từ lúc Validation pass
   single_use: true
 
 limits:

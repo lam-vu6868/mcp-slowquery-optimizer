@@ -1,85 +1,56 @@
 """
 mcp_server/store/audit_log.py
 -----------------------------
-CHỨC NĂNG:
-    Ghi nhật ký mọi lần gọi Tool 6 (kể cả bị từ chối) và các thao tác duyệt trên
-    Dashboard: thời gian, proposal_id, hash DDL, kết quả, nguồn gọi.
 
-PHỤ TRÁCH: Hải (store) — Tình cài đặt vì Tool 6 phụ thuộc   |   REVIEW: Tình, Hải
+CHỨC NĂNG :
+    Ghi nhật ký mọi lần gọi Tool 6 (kể cả bị từ chối): thời gian, proposal_id, hash DDL, kết quả.
+
+PHỤ TRÁCH  : Hải    |    REVIEW: Tình
 
 LƯU Ý:
-    - Chỉ ghi thêm (append-only): trigger SQLite chặn UPDATE/DELETE.
-    - KHÔNG BAO GIỜ ghi token vào log (hàm log() không có tham số token).
+    - Chỉ ghi thêm (append-only), không sửa/xóa.
+    - Không ghi token vào log.
+
+TRẠNG THÁI : ĐANG LÀM — đã lưu bản ghi audit; Tool 6 chưa nối.
 """
+
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
-
-from mcp_server.store.meta_db import get_meta_conn
-
-# Các action chuẩn, dùng thống nhất giữa Tool 6 và Dashboard
-ACTION_APPLY = "apply_optimization"
-ACTION_TOKEN_ISSUED = "token_issued"
-ACTION_REJECT = "user_reject"
+from pathlib import Path
 
 
-def _now_iso() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+class AuditLog:
+    """Lưu sự kiện Tool 6 vào SQLite riêng; API chỉ hỗ trợ ghi thêm."""
 
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    proposal_id TEXT,
+                    ddl_sha256 TEXT,
+                    result TEXT NOT NULL,
+                    approver TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    reason TEXT
+                )
+            """)
+            conn.commit()
 
-def log(
-    action: str,
-    result: str,
-    proposal_id: str | None = None,
-    ddl_hash: str | None = None,
-    error_code: str | None = None,
-    message: str | None = None,
-    actor: str | None = None,
-    source: str | None = None,
-) -> str:
-    """
-    Ghi 1 dòng audit. Trả về audit_id dạng 'a_000123'.
-
-    result: 'success' | 'rejected' | 'error'
-    """
-    with get_meta_conn() as conn:
-        cur = conn.execute(
-            """INSERT INTO audit_log
-               (ts, action, proposal_id, ddl_hash, result, error_code, message, actor, source)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                _now_iso(), action, proposal_id, ddl_hash, result, error_code,
-                (message or "")[:500], actor, source,
-            ),
-        )
-        return f"a_{cur.lastrowid:06d}"
-
-
-def list_entries(limit: int = 200, action: str | None = None) -> list[dict]:
-    """Đọc audit log mới nhất trước (cho Dashboard tab 4)."""
-    sql = "SELECT * FROM audit_log"
-    params: list = []
-    if action:
-        sql += " WHERE action = ?"
-        params.append(action)
-    sql += " ORDER BY seq DESC LIMIT ?"
-    params.append(int(limit))
-    with get_meta_conn() as conn:
-        rows = conn.execute(sql, params).fetchall()
-    out = []
-    for r in rows:
-        d = dict(r)
-        d["audit_id"] = f"a_{d.pop('seq'):06d}"
-        out.append(d)
-    return out
-
-
-def count_by(error_code: str | None = None, action: str | None = None) -> int:
-    sql = "SELECT COUNT(*) FROM audit_log WHERE 1=1"
-    params: list = []
-    if error_code:
-        sql += " AND error_code = ?"
-        params.append(error_code)
-    if action:
-        sql += " AND action = ?"
-        params.append(action)
-    with get_meta_conn() as conn:
-        return int(conn.execute(sql, params).fetchone()[0])
+    def append(self, *, proposal_id: str | None, ddl_sha256: str | None,
+               result: str, approver: str, source: str,
+               reason: str | None) -> int:
+        with closing(sqlite3.connect(self.path)) as conn:
+            cur = conn.execute(
+                "INSERT INTO audit_log "
+                "(created_at, proposal_id, ddl_sha256, result, approver, source, reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (datetime.now(UTC).isoformat(), proposal_id, ddl_sha256,
+                 result, approver, source, reason),
+            )
+            conn.commit()
+            return cur.lastrowid

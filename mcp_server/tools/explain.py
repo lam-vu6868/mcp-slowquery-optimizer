@@ -11,6 +11,7 @@ LƯU Ý:
     - mode=estimate: EXPLAIN FORMAT=JSON (không chạy query) — LLM dùng.
     - mode=analyze: EXPLAIN ANALYZE (CÓ chạy query) — chỉ Validation Layer dùng.
     - use_invisible_indexes: LLM KHÔNG được đặt true.
+    - Đăng ký explain_for_llm cho LLM; hàm đầy đủ chỉ dùng nội bộ validation.
     - Dùng readonly_user + MAX_EXECUTION_TIME.
 
 THAM KHẢO:
@@ -262,11 +263,11 @@ async def explain_query(
                     f"SET SESSION MAX_EXECUTION_TIME = {Config.MAX_EXECUTION_TIME}"
                 )
 
-                # Bật use_invisible_indexes (chỉ Validation Layer)
-                if use_invisible_indexes:
-                    cur.execute(
-                        "SET SESSION optimizer_switch = 'use_invisible_indexes=on'"
-                    )
+                # Cố định mode cho cả phép đo trước và sau, không kế thừa cờ global.
+                switch = "on" if use_invisible_indexes else "off"
+                cur.execute(
+                    f"SET SESSION optimizer_switch = 'use_invisible_indexes={switch}'"
+                )
 
                 # Chạy EXPLAIN
                 cur.execute(explain_sql)
@@ -319,6 +320,11 @@ async def explain_query(
         if "maximum statement execution time" in err_msg.lower():
             return _error_response("TIMEOUT", err_msg, t_start)
         return _error_response("INTERNAL", err_msg, t_start)
+
+
+async def explain_for_llm(sql: str) -> str:
+    """Giao diện Tool 4 giới hạn cho registry LLM."""
+    return await explain_query(sql, mode="estimate", use_invisible_indexes=False)
 
 
 # ============================================================

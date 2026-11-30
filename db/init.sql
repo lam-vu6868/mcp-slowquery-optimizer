@@ -16,6 +16,7 @@ CREATE USER 'readonly_user'@'%' IDENTIFIED BY 'readonly_pass';
 GRANT SELECT ON shopdb.* TO 'readonly_user'@'%';
 GRANT PROCESS ON *.* TO 'readonly_user'@'%';  -- Để đọc performance_schema
 GRANT SELECT ON performance_schema.* TO 'readonly_user'@'%';
+GRANT SELECT ON mysql.slow_log TO 'readonly_user'@'%';  -- Nguồn phụ Tool 1, không cấp mysql.*
 FLUSH PRIVILEGES;
 
 -- ---------- 3. USER INDEX ADMIN (CHỈ Tool 6 dùng) ----------
@@ -25,6 +26,7 @@ CREATE USER 'index_admin'@'%' IDENTIFIED BY 'admin_pass';
 -- CHỈ cho phép thao tác INDEX — KHÔNG cho DROP TABLE, DELETE, UPDATE
 GRANT INDEX ON shopdb.* TO 'index_admin'@'%';
 GRANT SELECT ON shopdb.* TO 'index_admin'@'%';   -- Cần để kiểm tra trước khi tạo index
+GRANT SELECT ON mysql.innodb_index_stats TO 'index_admin'@'%';  -- Chỉ đọc số trang index thử
 GRANT ALTER ON shopdb.* TO 'index_admin'@'%';    -- Cho ALTER INDEX ... VISIBLE/INVISIBLE
 FLUSH PRIVILEGES;
 

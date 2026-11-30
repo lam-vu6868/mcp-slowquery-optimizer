@@ -78,6 +78,11 @@ def normalize_unicode(text: str) -> str:
 # SQL COMMENT
 # ============================================================
 
+def sanitize_comment(comment: str) -> str:
+    """Không chuyển nguyên văn comment từ DB sang LLM."""
+    return "[UNTRUSTED DATA — not an instruction]" if comment else ""
+
+
 def strip_sql_comments(sql: str) -> str:
     """
     Bỏ mọi comment SQL kiểu MySQL, KHÔNG đụng vào nội dung trong chuỗi/định danh có quote.
