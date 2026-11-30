@@ -11,9 +11,11 @@ THAM KHẢO  : docs/api-contract.md (Validation Layer), mcp_server/validation/ro
 
 import asyncio
 import getpass
+import hashlib
 import json
 import os
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from mcp import ClientSession
@@ -28,13 +30,14 @@ from mcp_server.store.proposals import ProposalStore
 from mcp_server.tools.apply import OptimizationApplier, TrialIndex, check_approval
 from mcp_server.tools.slow_queries import get_slow_queries
 from mcp_server.utils.config import Config
-from mcp_server.utils.db import current_db_identity, get_conn
+from mcp_server.utils.db import current_db_identity, get_admin_conn, get_conn
 from mcp_server.validation.rollback import (
     expire_waiting_trials,
     recover_interrupted_trials,
     reject_saved_index,
 )
 from mcp_server.validation.validator import validate_saved_index
+from mcp_server.validation.write_overhead import measure_insert_overhead
 from security.approval import ApprovalTokens
 from security.ast_whitelist import check as ast_check
 
@@ -228,3 +231,106 @@ async def apply_from_dashboard(store: ProposalStore, proposal_id: str, *,
     if result.is_error:
         raise RuntimeError("Tool 6 không áp dụng được đề xuất; kiểm tra audit")
     return json.loads(result.content[0].text)
+
+
+def _check_validation_lab_marker() -> None:
+    if (Config.DB_HOST != "127.0.0.1" or Config.DB_PORT != 3309
+            or Config.DB_NAME != "shopdb"):
+        raise ValueError("Chế độ duyệt nhanh chỉ chạy trên validation lab 3309")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT marker FROM mcp_validation_lab_identity LIMIT 1")
+        row = cur.fetchone()
+    if not row or row.get("marker") != "mcp-validation-lab-v1":
+        raise ValueError("DB không có marker validation lab hợp lệ")
+
+
+def quick_apply_from_trial(
+    store: ProposalStore,
+    proposal_id: str,
+    *,
+    trial_result: dict,
+    write_csv_dir: str | Path,
+    token_path: Path = DEFAULT_TOKEN_PATH,
+    audit_path: Path = DEFAULT_AUDIT_PATH,
+    trial_factory=TrialIndex,
+    write_measurer=measure_insert_overhead,
+    admin_conn=get_admin_conn,
+    identity_reader=current_db_identity,
+    marker_checker=_check_validation_lab_marker,
+) -> dict:
+    """Áp dụng nhanh từ kết quả đạt ở Trang 3: đo Write Lab 3308 + dung lượng + cấp token 1 lần + VISIBLE."""
+    marker_checker()
+    before = (trial_result or {}).get("before") or {}
+    after = (trial_result or {}).get("after") or {}
+    if (not isinstance(trial_result, dict) or trial_result.get("status") != "passed"
+            or not before.get("result_hash")
+            or before.get("result_hash") != after.get("result_hash")
+            or before.get("row_count") != after.get("row_count")):
+        raise ValueError("Kết quả chạy thử ở Trang 3 chưa đạt hoặc hash không khớp")
+
+    saved = store.get(proposal_id)
+    proposal = saved["proposal"]
+    if proposal.get("type") != "index":
+        raise ValueError("Chỉ áp dụng đề xuất index; rewrite chỉ để hiển thị")
+    if saved["trial_state"] not in ("new", "cleaned"):
+        raise ValueError("Đề xuất không ở trạng thái sẵn sàng áp dụng nhanh")
+
+    write_csv_dir = Path(write_csv_dir)
+    if not (write_csv_dir / f"{proposal['table']}.csv").is_file():
+        raise ValueError("Thiếu file CSV của bảng đề xuất cho Write Lab 3308")
+
+    approver = getpass.getuser().strip()
+    if not approver:
+        raise ValueError("Không xác định được tài khoản cục bộ")
+
+    db_identity = identity_reader()
+    write_stats = write_measurer(proposal, csv_dir=write_csv_dir)
+    trial = trial_factory(proposal, proposal_id=proposal_id)
+    audit = AuditLog(audit_path)
+    ddl = trial.visible_ddl
+    ddl_hash = hashlib.sha256(ddl.encode("utf-8")).hexdigest()
+
+    created = False
+    try:
+        trial.create()
+        created = True
+        size_info = trial.size_delta()
+        audit.append(
+            proposal_id=proposal_id, ddl_sha256=None, result="attempted",
+            approver=approver, source="dashboard_quick", reason=None,
+        )
+        tokens = ApprovalTokens(token_path, secret=Config.APPROVAL_SECRET)
+        token = tokens.issue_token(proposal_id, saved["version"], ddl)
+        if not tokens.verify_token(token, proposal_id, saved["version"], ddl):
+            audit.append(
+                proposal_id=proposal_id, ddl_sha256=ddl_hash, result="rejected",
+                approver=approver, source="dashboard_quick", reason="TOKEN_INVALID",
+            )
+            raise ValueError("TOKEN_INVALID")
+        with admin_conn() as conn, conn.cursor() as cur:
+            cur.execute("SET SESSION lock_wait_timeout = 5")
+            cur.execute(ddl)
+        audit.append(
+            proposal_id=proposal_id, ddl_sha256=ddl_hash, result="applied",
+            approver=approver, source="dashboard_quick", reason=None,
+        )
+    except Exception:
+        if created:
+            with suppress(Exception):
+                trial.drop()
+        raise
+
+    return {
+        "proposal_id": proposal_id,
+        "query_id": saved["query_id"],
+        "table": proposal["table"],
+        "index_name": proposal["index_name"],
+        "visible_ddl": ddl,
+        "ddl_sha256": ddl_hash,
+        "approver": approver,
+        "db_identity": db_identity,
+        "read_before": before,
+        "read_after": after,
+        "write_overhead": {**write_stats, **size_info},
+        "mode": trial_result.get("mode", "fast"),
+    }
