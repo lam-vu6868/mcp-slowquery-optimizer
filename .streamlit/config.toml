@@ -1,2 +1,29 @@
 [server]
 address = "127.0.0.1"
+
+[client]
+# Ẩn nút Deploy / menu phát triển cho gọn khi demo
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#4F46E5"
+backgroundColor = "#F6F7FB"
+secondaryBackgroundColor = "#ECEEF6"
+textColor = "#1B1F3B"
+linkColor = "#4F46E5"
+borderColor = "#DCDFEB"
+showWidgetBorder = true
+baseRadius = "0.65rem"
+# Be Vietnam Pro hiển thị dấu tiếng Việt đẹp; mất mạng thì tự rơi về sans-serif
+font = "Be Vietnam Pro:https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap, sans-serif"
+headingFont = "Be Vietnam Pro:https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@600;700;800&display=swap, sans-serif"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap, monospace"
+chartCategoricalColors = ["#4F46E5", "#0EA5E9", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6"]
+
+[theme.sidebar]
+backgroundColor = "#141833"
+secondaryBackgroundColor = "#1F2447"
+textColor = "#E6E8F5"
+borderColor = "#2A3060"
+primaryColor = "#A5B4FC"
